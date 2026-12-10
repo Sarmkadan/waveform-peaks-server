@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WaveformPeaks/WaveformPeaks.csproj" />
+    <Project Path="src/WaveformPeaks.Server/WaveformPeaks.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/WaveformPeaks.Tests/WaveformPeaks.Tests.csproj" />
+  </Folder>
+</Solution>

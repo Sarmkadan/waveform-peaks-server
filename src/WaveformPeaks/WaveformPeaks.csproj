@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>WaveformPeaks</RootNamespace>
+    <AssemblyName>WaveformPeaks</AssemblyName>
+    <IsPackable>true</IsPackable>
+
+    <PackageId>WaveformPeaks</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>Vladyslav Zaiets</Authors>
+    <Description>Multi-resolution waveform peak generation and audiowaveform .dat file support.</Description>
+    <PackageTags>audio;waveform;peaks;audiowaveform;peaks.js</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <RepositoryType>git</RepositoryType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="WaveformPeaks.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.13" />
+  </ItemGroup>
+
+</Project>
