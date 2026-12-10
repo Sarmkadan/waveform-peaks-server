@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.Primitives;
 using WaveformPeaks.Server;
 
 namespace WaveformPeaks.Tests;
@@ -125,6 +126,29 @@ public sealed class ApiTests : IClassFixture<WaveformApiFactory>
     }
 
     [Fact]
+    public async Task PeaksDat_IfRangeWithStaleEtag_ReturnsFullBody()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var full = await client.GetByteArrayAsync($"/audio/{id}/peaks.dat");
+        var current = (await client.GetAsync($"/audio/{id}/peaks.dat")).Headers.ETag!;
+
+        using var stale = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks.dat");
+        stale.Headers.Range = new RangeHeaderValue(0, 23);
+        stale.Headers.IfRange = new RangeConditionHeaderValue(EntityTagHeaderValue.Parse("\"stale\""));
+        var staleRes = await client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.OK, staleRes.StatusCode);
+        Assert.Equal(full, await staleRes.Content.ReadAsByteArrayAsync());
+
+        using var fresh = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks.dat");
+        fresh.Headers.Range = new RangeHeaderValue(0, 23);
+        fresh.Headers.IfRange = new RangeConditionHeaderValue(current);
+        Assert.Equal(HttpStatusCode.PartialContent, (await client.SendAsync(fresh)).StatusCode);
+    }
+
+    [Fact]
     public async Task Peaks_JsonRangeAndZoom_ReturnsSlice()
     {
         var client = _factory.CreateClient();
@@ -165,6 +189,61 @@ public sealed class ApiTests : IClassFixture<WaveformApiFactory>
         using var req = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks?zoom=64");
         req.Headers.IfNoneMatch.Add(first.Headers.ETag!);
         Assert.Equal(HttpStatusCode.NotModified, (await client.SendAsync(req)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Peaks_IfNoneMatchList_Returns304WithValidators()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var first = await client.GetAsync($"/audio/{id}/peaks?zoom=64");
+        var etag = first.Headers.ETag!.ToString();
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks?zoom=64");
+        req.Headers.TryAddWithoutValidation("If-None-Match", $"\"other\", {etag}");
+        var res = await client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.NotModified, res.StatusCode);
+        Assert.Equal(etag, res.Headers.ETag!.ToString());
+        Assert.Contains("max-age=3600", res.Headers.CacheControl!.ToString());
+    }
+
+    [Fact]
+    public async Task Peaks_WeakValidator_Returns304_StaleTagReturns200()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var first = await client.GetAsync($"/audio/{id}/peaks?zoom=64");
+        var etag = first.Headers.ETag!.ToString();
+
+        using var weak = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks?zoom=64");
+        weak.Headers.TryAddWithoutValidation("If-None-Match", "W/" + etag);
+        var weakRes = await client.SendAsync(weak);
+        Assert.Equal(HttpStatusCode.NotModified, weakRes.StatusCode);
+        Assert.Equal(etag, weakRes.Headers.ETag!.ToString());
+        Assert.Contains("max-age=3600", weakRes.Headers.CacheControl!.ToString());
+
+        using var stale = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks?zoom=64");
+        stale.Headers.TryAddWithoutValidation("If-None-Match", "\"stale\"");
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(stale)).StatusCode);
+
+        using var any = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks?zoom=64");
+        any.Headers.TryAddWithoutValidation("If-None-Match", "*");
+        Assert.Equal(HttpStatusCode.NotModified, (await client.SendAsync(any)).StatusCode);
+    }
+
+    [Fact]
+    public void IfNoneMatch_SingleHeaderLine_IsParsedAsList()
+    {
+        // Kestrel keeps `"a", "b"` as one string; TestHost splits it, so the parser is exercised directly here.
+        const string etag = "\"abc-1\"";
+        Assert.True(AudioEndpoints.IsNotModified(new StringValues("\"x\", \"abc-1\""), etag));
+        Assert.True(AudioEndpoints.IsNotModified(new StringValues("W/\"abc-1\""), etag));
+        Assert.True(AudioEndpoints.IsNotModified(new StringValues("*"), etag));
+        Assert.False(AudioEndpoints.IsNotModified(new StringValues("\"x\", \"y\""), etag));
+        Assert.False(AudioEndpoints.IsNotModified(new StringValues("not a tag"), etag));
     }
 
     [Fact]

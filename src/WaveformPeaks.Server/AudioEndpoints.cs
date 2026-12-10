@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.Extensions.Options;
+using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
 
 namespace WaveformPeaks.Server;
@@ -131,16 +132,16 @@ public static class AudioEndpoints
 
     private static async Task<IResult> DatAsync(string id, int? zoom, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
     {
-        var (index, job, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
+        var (peaks, job, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
         if (error is not null)
         {
             return error;
         }
 
-        var level = index!.SelectLevel(zoom);
-        var etag = new EntityTagHeaderValue($"\"{id}-{level.SamplesPerPixel}-{level.Bits}-{job!.UpdatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)}\"");
+        var level = peaks!.Index.SelectLevel(zoom);
+        var etag = new EntityTagHeaderValue($"\"{id}-{level.SamplesPerPixel}-{level.Bits}-{peaks.Version}\"");
         SetCacheHeaders(context);
-        return Results.File(PeakFile.ToBytes(level), "application/octet-stream", $"{id}.dat", lastModified: job.UpdatedAt, entityTag: etag, enableRangeProcessing: true);
+        return Results.File(PeakFile.ToBytes(level), "application/octet-stream", $"{id}.dat", lastModified: job!.UpdatedAt, entityTag: etag, enableRangeProcessing: true);
     }
 
     private static async Task<IResult> PeaksAsync(string id, double? start, double? end, int? zoom, string? format, int? bits, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
@@ -160,21 +161,21 @@ public static class AudioEndpoints
             return Results.Problem("bits must be 8 or 16.", statusCode: 400);
         }
 
-        var (index, job, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
+        var (cached, _, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
         if (error is not null)
         {
             return error;
         }
 
-        var tile = index!.GetTile(start, end, zoom);
+        var tile = cached!.Index.GetTile(start, end, zoom);
         var peaks = bits is { } b ? tile.Peaks.ToBits(b) : tile.Peaks;
         var binary = string.Equals(format, "binary", StringComparison.OrdinalIgnoreCase)
             || (format is null && context.Request.GetTypedHeaders().Accept.Any(a => a.MediaType == "application/octet-stream"));
-        var etagText = string.Create(CultureInfo.InvariantCulture, $"\"{id}-{peaks.SamplesPerPixel}-{peaks.Bits}-{tile.StartPixel}-{peaks.Length}-{(binary ? "b" : "j")}-{job!.UpdatedAt.UtcTicks}\"");
+        var etagText = string.Create(CultureInfo.InvariantCulture, $"\"{id}-{peaks.SamplesPerPixel}-{peaks.Bits}-{tile.StartPixel}-{peaks.Length}-{(binary ? "b" : "j")}-{cached.Version}\"");
         SetCacheHeaders(context);
         context.Response.Headers.ETag = etagText;
         context.Response.Headers.Vary = "Accept";
-        if (context.Request.Headers.IfNoneMatch.Any(v => v == etagText || v == "*"))
+        if (IsNotModified(context.Request.Headers.IfNoneMatch, etagText))
         {
             return Results.StatusCode(StatusCodes.Status304NotModified);
         }
@@ -191,7 +192,22 @@ public static class AudioEndpoints
     private static void SetCacheHeaders(HttpContext context) =>
         context.Response.Headers.CacheControl = "public, max-age=3600";
 
-    private static async Task<(TileIndex? Index, AudioJob? Job, IResult? Error)> ResolveAsync(string id, JobStore jobs, PeakCache cache, CancellationToken ct)
+    /// <summary>
+    /// Evaluates If-None-Match (RFC 9110 §13.1.2) with weak comparison, as required for GET: a list is matched
+    /// entry by entry, a weak (<c>W/</c>) validator matches its strong counterpart, and <c>*</c> matches any current representation.
+    /// A malformed header never matches.
+    /// </summary>
+    internal static bool IsNotModified(StringValues ifNoneMatch, string etag)
+    {
+        if (!EntityTagHeaderValue.TryParseList(ifNoneMatch, out var tags))
+        {
+            return false;
+        }
+
+        return tags.Any(t => t.Tag.Value == "*" || string.Equals(t.Tag.Value, etag, StringComparison.Ordinal));
+    }
+
+    private static async Task<(CachedPeaks? Peaks, AudioJob? Job, IResult? Error)> ResolveAsync(string id, JobStore jobs, PeakCache cache, CancellationToken ct)
     {
         var job = await jobs.GetAsync(id, ct).ConfigureAwait(false);
         if (job is null)
@@ -204,9 +220,9 @@ public static class AudioEndpoints
             return (null, job, Results.Conflict(JobResponse.From(job)));
         }
 
-        var index = await cache.GetAsync(id, ct).ConfigureAwait(false);
-        return index is null
+        var cached = await cache.GetAsync(id, ct).ConfigureAwait(false);
+        return cached is null
             ? (null, job, Results.Problem("Peaks are missing from storage.", statusCode: 500))
-            : (index, job, null);
+            : (cached, job, null);
     }
 }
