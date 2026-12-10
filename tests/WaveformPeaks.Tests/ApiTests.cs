@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Primitives;
 using WaveformPeaks.Server;
 
@@ -265,6 +266,58 @@ public sealed class ApiTests : IClassFixture<WaveformApiFactory>
         var client = _factory.CreateClient();
         var res = await client.PostAsJsonAsync("/audio", new { path = "/etc/passwd" });
         Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task RegisterPath_SymlinkInsideRootPointingOutside_IsForbidden()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var client = _factory.CreateClient();
+        var outsideDir = Path.Combine(Path.GetTempPath(), "wps-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outsideDir);
+        try
+        {
+            var outside = Path.Combine(outsideDir, "secret.wav");
+            await File.WriteAllBytesAsync(outside, SampleWav());
+            var link = Path.Combine(_factory.DataDirectory, "link-" + Guid.NewGuid().ToString("N") + ".wav");
+            File.CreateSymbolicLink(link, outside);
+
+            var res = await client.PostAsJsonAsync("/audio", new { path = link });
+            Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+        }
+        finally
+        {
+            Directory.Delete(outsideDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Worker_SourceSwappedForSymlinkAfterRegistration_JobFails()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var client = _factory.CreateClient();
+        var outsideDir = Path.Combine(Path.GetTempPath(), "wps-outside-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(outsideDir);
+        try
+        {
+            // Simulates a registered path whose file was replaced by a link out of the roots before generation ran.
+            var outside = Path.Combine(outsideDir, "secret.wav");
+            await File.WriteAllBytesAsync(outside, SampleWav());
+            var link = Path.Combine(_factory.DataDirectory, "swapped-" + Guid.NewGuid().ToString("N") + ".wav");
+            File.CreateSymbolicLink(link, outside);
+
+            var id = Guid.NewGuid().ToString("N");
+            await _factory.Services.GetRequiredService<JobStore>().CreateAsync(id, link);
+            _factory.Services.GetRequiredService<GenerationChannel>().Enqueue(id);
+
+            var job = await WaitAsync(client, id);
+            Assert.Equal("failed", job.Status);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync($"/audio/{id}/peaks")).StatusCode);
+        }
+        finally
+        {
+            Directory.Delete(outsideDir, recursive: true);
+        }
     }
 
     [Fact]

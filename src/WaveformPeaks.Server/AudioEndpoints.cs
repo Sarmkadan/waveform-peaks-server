@@ -64,7 +64,7 @@ public static class AudioEndpoints
                 ext = ".wav";
             }
 
-            var uploads = Path.Combine(Path.GetFullPath(opts.DataDirectory), "uploads");
+            var uploads = UploadsDirectory(opts);
             Directory.CreateDirectory(uploads);
             sourcePath = Path.Combine(uploads, id + ext);
             await using (var target = File.Create(sourcePath))
@@ -99,7 +99,9 @@ public static class AudioEndpoints
                 return Results.Problem("Path is outside the allowed roots.", statusCode: 403);
             }
 
-            if (!File.Exists(sourcePath))
+            // Store the resolved target so generation reads the file that was validated here.
+            sourcePath = SourcePaths.ResolveRealPath(sourcePath);
+            if (!SourcePaths.IsRegularFile(sourcePath))
             {
                 return Results.Problem("File not found.", statusCode: 404);
             }
@@ -110,18 +112,69 @@ public static class AudioEndpoints
         return Results.Accepted($"/audio/{id}/status", JobResponse.From(job));
     }
 
+    /// <summary>Directory under <see cref="WaveformServerOptions.DataDirectory"/> where uploaded audio is stored.</summary>
+    internal static string UploadsDirectory(WaveformServerOptions options) =>
+        Path.Combine(Path.GetFullPath(options.DataDirectory), "uploads");
+
+    /// <summary>
+    /// True when <paramref name="fullPath"/> lies inside one of <paramref name="roots"/> after symbolic links are resolved on
+    /// both sides, so a link inside a root that points elsewhere is rejected. Matching is by whole path segment (<c>/data2</c>
+    /// is not under <c>/data</c>). Comparison is case-insensitive on Windows and macOS. Returns false if a link loop is found.
+    /// </summary>
     internal static bool IsUnderAllowedRoot(string fullPath, IEnumerable<string> roots)
     {
+        string target;
+        try
+        {
+            target = SourcePaths.ResolveRealPath(fullPath);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+
+        var comparison = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
         foreach (var root in roots)
         {
-            var normalized = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-            if (fullPath.StartsWith(normalized, StringComparison.Ordinal))
+            string resolvedRoot;
+            try
+            {
+                resolvedRoot = SourcePaths.ResolveRealPath(root);
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+
+            var prefix = resolvedRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (target.StartsWith(prefix, comparison))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// Returns the resolved path of <paramref name="path"/> if it is a regular file inside one of <paramref name="roots"/>,
+    /// otherwise null. Used by the generation worker to re-validate a path at processing time.
+    /// </summary>
+    internal static string? ResolveAllowedSource(string path, IEnumerable<string> roots)
+    {
+        string resolved;
+        try
+        {
+            resolved = SourcePaths.ResolveRealPath(path);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+
+        return IsUnderAllowedRoot(resolved, roots) && SourcePaths.IsRegularFile(resolved) ? resolved : null;
     }
 
     private static async Task<IResult> StatusAsync(string id, JobStore jobs, CancellationToken ct)

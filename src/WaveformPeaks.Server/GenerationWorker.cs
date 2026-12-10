@@ -13,6 +13,7 @@ public sealed partial class GenerationWorker : BackgroundService
     private readonly IPeakStore _store;
     private readonly PeakCache _cache;
     private readonly WaveformServerOptions _options;
+    private readonly string[] _sourceRoots;
     private readonly ILogger<GenerationWorker> _logger;
 
     /// <summary>Creates the worker.</summary>
@@ -30,6 +31,7 @@ public sealed partial class GenerationWorker : BackgroundService
         _store = store;
         _cache = cache;
         _options = options.Value;
+        _sourceRoots = [.. _options.AllowedPathRoots, AudioEndpoints.UploadsDirectory(_options)];
         _logger = logger;
     }
 
@@ -81,10 +83,19 @@ public sealed partial class GenerationWorker : BackgroundService
             return;
         }
 
+        // Re-check at processing time: the file may have been replaced by a link since the job was registered.
+        var source = AudioEndpoints.ResolveAllowedSource(job.SourcePath, _sourceRoots);
+        if (source is null)
+        {
+            LogRejected(id);
+            await _jobs.MarkFailedAsync(id, "Source path is outside the allowed roots or is not a regular file.", CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
         try
         {
             await _jobs.MarkRunningAsync(id, cancellationToken).ConfigureAwait(false);
-            var pyramid = await PeakGenerator.FromFileAsync(job.SourcePath, _options.Generation, cancellationToken).ConfigureAwait(false);
+            var pyramid = await PeakGenerator.FromFileAsync(source, _options.Generation, cancellationToken).ConfigureAwait(false);
             await _store.SaveAsync(id, pyramid, cancellationToken).ConfigureAwait(false);
             _cache.Invalidate(id);
             var duration = new TileIndex(pyramid).DurationSeconds;
@@ -107,4 +118,7 @@ public sealed partial class GenerationWorker : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Peak generation failed for {Id}")]
     private partial void LogFailed(Exception ex, string id);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Rejected source for {Id}: outside the allowed roots or not a regular file")]
+    private partial void LogRejected(string id);
 }
