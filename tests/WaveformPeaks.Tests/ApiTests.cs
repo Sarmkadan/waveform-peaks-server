@@ -1,0 +1,243 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using WaveformPeaks.Server;
+
+namespace WaveformPeaks.Tests;
+
+public sealed class WaveformApiFactory : WebApplicationFactory<Program>
+{
+    public string DataDirectory { get; } = Path.Combine(Path.GetTempPath(), "wps-api-" + Guid.NewGuid().ToString("N"));
+
+    public string? ApiKey { get; init; }
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        Directory.CreateDirectory(DataDirectory);
+        builder.UseSetting("Waveform:DataDirectory", DataDirectory);
+        builder.UseSetting("Waveform:Store", "Memory");
+        builder.UseSetting("Waveform:ConnectionString", "Data Source=:memory:");
+        builder.UseSetting("Waveform:AllowedPathRoots:0", DataDirectory);
+        builder.UseSetting("Waveform:Generation:BaseSamplesPerPixel", "64");
+        builder.UseSetting("Waveform:Generation:Levels", "4");
+        if (ApiKey is not null)
+        {
+            builder.UseSetting("Waveform:ApiKey", ApiKey);
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing && Directory.Exists(DataDirectory))
+        {
+            Directory.Delete(DataDirectory, recursive: true);
+        }
+    }
+}
+
+public sealed class ApiTests : IClassFixture<WaveformApiFactory>
+{
+    private static readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
+    private readonly WaveformApiFactory _factory;
+
+    public ApiTests(WaveformApiFactory factory) => _factory = factory;
+
+    private static byte[] SampleWav() => TestAudio.Wav16(TestAudio.Sine(8000 * 2, 2, 220, 8000), 2, 8000);
+
+    private static async Task<string> UploadAsync(HttpClient client, byte[] wav)
+    {
+        using var form = new MultipartFormDataContent();
+        var content = new ByteArrayContent(wav);
+        content.Headers.ContentType = new MediaTypeHeaderValue("audio/wav");
+        form.Add(content, "file", "tone.wav");
+        var res = await client.PostAsync("/audio", form);
+        Assert.Equal(HttpStatusCode.Accepted, res.StatusCode);
+        var job = await res.Content.ReadFromJsonAsync<JobResponse>(_json);
+        return job!.Id;
+    }
+
+    private static async Task<JobResponse> WaitAsync(HttpClient client, string id)
+    {
+        for (var i = 0; i < 200; i++)
+        {
+            var job = await client.GetFromJsonAsync<JobResponse>($"/audio/{id}/status", _json);
+            if (job!.Status is "completed" or "failed")
+            {
+                return job;
+            }
+
+            await Task.Delay(25);
+        }
+
+        throw new TimeoutException("Job did not finish.");
+    }
+
+    [Fact]
+    public async Task Upload_GeneratesPeaks_StatusCompletedWithMetadata()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        var job = await WaitAsync(client, id);
+
+        Assert.Equal("completed", job.Status);
+        Assert.Equal(8000, job.SampleRate);
+        Assert.Equal(2, job.Channels);
+        Assert.Equal(2.0, job.Duration!.Value, 2);
+    }
+
+    [Fact]
+    public async Task PeaksDat_MatchesLibraryOutputByteForByte()
+    {
+        var client = _factory.CreateClient();
+        var wav = SampleWav();
+        var id = await UploadAsync(client, wav);
+        await WaitAsync(client, id);
+
+        var served = await client.GetByteArrayAsync($"/audio/{id}/peaks.dat");
+        var expected = PeakFile.ToBytes(PeakGenerator.FromWav(new MemoryStream(wav), new PeakGenerationOptions { BaseSamplesPerPixel = 64, Levels = 4 }).Base);
+        Assert.Equal(expected, served);
+    }
+
+    [Fact]
+    public async Task PeaksDat_SupportsEtagAndRange()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var first = await client.GetAsync($"/audio/{id}/peaks.dat");
+        var etag = first.Headers.ETag;
+        Assert.NotNull(etag);
+
+        using var conditional = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks.dat");
+        conditional.Headers.IfNoneMatch.Add(etag);
+        Assert.Equal(HttpStatusCode.NotModified, (await client.SendAsync(conditional)).StatusCode);
+
+        using var ranged = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks.dat");
+        ranged.Headers.Range = new RangeHeaderValue(0, 23);
+        var partial = await client.SendAsync(ranged);
+        Assert.Equal(HttpStatusCode.PartialContent, partial.StatusCode);
+        Assert.Equal(24, (await partial.Content.ReadAsByteArrayAsync()).Length);
+    }
+
+    [Fact]
+    public async Task Peaks_JsonRangeAndZoom_ReturnsSlice()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var tile = await client.GetFromJsonAsync<PeaksJson>($"/audio/{id}/peaks?start=0.5&end=1.0&zoom=128", _json);
+        Assert.NotNull(tile);
+        Assert.Equal(128, tile.SamplesPerPixel);
+        Assert.Equal(31, tile.Start);
+        Assert.Equal(32, tile.Length);
+        Assert.Equal(tile.Length * 2 * 2, tile.Data.Length);
+    }
+
+    [Fact]
+    public async Task Peaks_Binary8Bit_IsValidDatFile()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var res = await client.GetAsync($"/audio/{id}/peaks?format=binary&bits=8&zoom=256");
+        Assert.Equal("application/octet-stream", res.Content.Headers.ContentType!.MediaType);
+        var level = PeakFile.Parse(await res.Content.ReadAsByteArrayAsync());
+        Assert.Equal(8, level.Bits);
+        Assert.Equal(256, level.SamplesPerPixel);
+        Assert.Equal(63, level.Length);
+    }
+
+    [Fact]
+    public async Task Peaks_SecondRequestWithEtag_Returns304()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, SampleWav());
+        await WaitAsync(client, id);
+
+        var first = await client.GetAsync($"/audio/{id}/peaks?zoom=64");
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"/audio/{id}/peaks?zoom=64");
+        req.Headers.IfNoneMatch.Add(first.Headers.ETag!);
+        Assert.Equal(HttpStatusCode.NotModified, (await client.SendAsync(req)).StatusCode);
+    }
+
+    [Fact]
+    public async Task RegisterPath_InsideAllowedRoot_Generates()
+    {
+        var client = _factory.CreateClient();
+        var path = Path.Combine(_factory.DataDirectory, "registered.wav");
+        await File.WriteAllBytesAsync(path, SampleWav());
+
+        var res = await client.PostAsJsonAsync("/audio", new { path });
+        Assert.Equal(HttpStatusCode.Accepted, res.StatusCode);
+        var job = await res.Content.ReadFromJsonAsync<JobResponse>(_json);
+        Assert.Equal("completed", (await WaitAsync(client, job!.Id)).Status);
+    }
+
+    [Fact]
+    public async Task RegisterPath_OutsideAllowedRoot_IsForbidden()
+    {
+        var client = _factory.CreateClient();
+        var res = await client.PostAsJsonAsync("/audio", new { path = "/etc/passwd" });
+        Assert.Equal(HttpStatusCode.Forbidden, res.StatusCode);
+    }
+
+    [Fact]
+    public async Task Upload_CorruptFile_JobFails()
+    {
+        var client = _factory.CreateClient();
+        var id = await UploadAsync(client, new byte[100]);
+        var job = await WaitAsync(client, id);
+        Assert.Equal("failed", job.Status);
+        Assert.False(string.IsNullOrEmpty(job.Error));
+        Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync($"/audio/{id}/peaks")).StatusCode);
+    }
+
+    [Fact]
+    public async Task UnknownId_Returns404()
+    {
+        var client = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/audio/nope/status")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/audio/nope/peaks.dat")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("start=2&end=1")]
+    [InlineData("zoom=0")]
+    [InlineData("bits=12")]
+    public async Task Peaks_InvalidQuery_Returns400(string query)
+    {
+        var client = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.BadRequest, (await client.GetAsync($"/audio/any/peaks?{query}")).StatusCode);
+    }
+}
+
+public sealed class ApiKeyTests : IDisposable
+{
+    private readonly WaveformApiFactory _factory = new() { ApiKey = "secret" };
+
+    public void Dispose() => _factory.Dispose();
+
+    [Fact]
+    public async Task MissingKey_Returns401_ValidKeyPasses()
+    {
+        var client = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/audio/x/status")).StatusCode);
+
+        client.DefaultRequestHeaders.Add("X-Api-Key", "secret");
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/audio/x/status")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Health_DoesNotRequireKey()
+    {
+        var client = _factory.CreateClient();
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+    }
+}

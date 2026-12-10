@@ -57,3 +57,6 @@ csharp_space_after_keywords_in_control_flow_statements = true
 [tests/**.cs]
 # Test names use Method_Scenario_Expected
 dotnet_diagnostic.CA1707.severity = none
+
+# Inline expected arrays are fine in tests
+dotnet_diagnostic.CA1861.severity = none
