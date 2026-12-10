@@ -31,3 +31,5 @@ Thumbs.db
 
 ## Local vault files must never be committed by accident
 data/
+BenchmarkDotNet.Artifacts/
+.aider*
