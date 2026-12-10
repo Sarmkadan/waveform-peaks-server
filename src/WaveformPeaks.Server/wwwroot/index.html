@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>waveform-peaks-server sample</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
+    #zoomview, #overview { height: 160px; border: 1px solid #ccc; margin: .5rem 0; }
+    #status { color: #555; }
+  </style>
+</head>
+<body>
+  <h1>waveform-peaks-server</h1>
+  <p>Upload a WAV file. Peaks are generated in the background and rendered with peaks.js.</p>
+  <input type="file" id="file" accept="audio/*">
+  <span id="status"></span>
+  <div id="zoomview"></div>
+  <div id="overview"></div>
+  <audio id="audio" controls></audio>
+  <div>
+    <button id="zoomin">Zoom in</button>
+    <button id="zoomout">Zoom out</button>
+  </div>
+  <script src="https://unpkg.com/peaks.js@3/dist/peaks.js"></script>
+  <script src="https://unpkg.com/konva@9/konva.min.js"></script>
+  <script src="https://unpkg.com/waveform-data@4/dist/waveform-data.min.js"></script>
+  <script>
+    const statusEl = document.getElementById('status');
+    let peaksInstance = null;
+
+    async function waitForPeaks(id) {
+      for (;;) {
+        const res = await fetch(`/audio/${id}/status`);
+        const job = await res.json();
+        statusEl.textContent = job.status;
+        if (job.status === 'completed') return job;
+        if (job.status === 'failed') throw new Error(job.error);
+        await new Promise(r => setTimeout(r, 500));
+      }
+    }
+
+    document.getElementById('file').addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const audio = document.getElementById('audio');
+      audio.src = URL.createObjectURL(file);
+      const form = new FormData();
+      form.append('file', file);
+      statusEl.textContent = 'uploading';
+      const res = await fetch('/audio', { method: 'POST', body: form });
+      const job = await res.json();
+      try {
+        await waitForPeaks(job.id);
+      } catch (err) {
+        statusEl.textContent = 'failed: ' + err.message;
+        return;
+      }
+      if (peaksInstance) peaksInstance.destroy();
+      peaks.init({
+        zoomview: { container: document.getElementById('zoomview') },
+        overview: { container: document.getElementById('overview') },
+        mediaElement: audio,
+        dataUri: { arraybuffer: `/audio/${job.id}/peaks.dat` },
+        zoomLevels: [256, 512, 1024, 2048, 4096, 8192]
+      }, (err, instance) => {
+        if (err) { statusEl.textContent = err.message; return; }
+        peaksInstance = instance;
+      });
+    });
+
+    document.getElementById('zoomin').onclick = () => peaksInstance && peaksInstance.zoom.zoomIn();
+    document.getElementById('zoomout').onclick = () => peaksInstance && peaksInstance.zoom.zoomOut();
+  </script>
+</body>
+</html>

@@ -1,0 +1,212 @@
+using System.Globalization;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.Extensions.Options;
+using Microsoft.Net.Http.Headers;
+
+namespace WaveformPeaks.Server;
+
+/// <summary>Request body for registering an existing file by path.</summary>
+public sealed record RegisterRequest(string? Path);
+
+/// <summary>Public view of a job.</summary>
+public sealed record JobResponse(string Id, string Status, string? Error, int? SampleRate, int? Channels, double? Duration, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
+{
+    /// <summary>Maps a job.</summary>
+    public static JobResponse From(AudioJob job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return new(job.Id, job.Status.ToString().ToLowerInvariant(), job.Error, job.SampleRate, job.Channels, job.DurationSeconds, job.CreatedAt, job.UpdatedAt);
+    }
+}
+
+/// <summary>JSON tile in the audiowaveform JSON layout, plus the pixel offset of the slice.</summary>
+public sealed record PeaksJson(int Version, int Channels, int SampleRate, int SamplesPerPixel, int Bits, int Length, int Start, short[] Data);
+
+/// <summary>HTTP API for uploading audio and reading peaks.</summary>
+public static class AudioEndpoints
+{
+    private static readonly string[] _audioExtensions = [".wav", ".wave", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".webm"];
+
+    /// <summary>Maps the <c>/audio</c> routes.</summary>
+    public static IEndpointRouteBuilder MapAudioEndpoints(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/audio");
+        group.MapPost("/", CreateAsync).DisableAntiforgery();
+        group.MapGet("/{id}/status", StatusAsync);
+        group.MapGet("/{id}/peaks.dat", DatAsync);
+        group.MapGet("/{id}/peaks", PeaksAsync);
+        return app;
+    }
+
+    private static async Task<IResult> CreateAsync(HttpRequest request, JobStore jobs, GenerationChannel queue, IOptions<WaveformServerOptions> options, CancellationToken ct)
+    {
+        var opts = options.Value;
+        var id = Guid.NewGuid().ToString("N");
+        string sourcePath;
+        if (request.HasFormContentType)
+        {
+            var form = await request.ReadFormAsync(ct).ConfigureAwait(false);
+            var file = form.Files.Count > 0 ? form.Files[0] : null;
+            if (file is null || file.Length == 0)
+            {
+                return Results.Problem("Multipart request must contain a non-empty file.", statusCode: 400);
+            }
+
+            if (file.Length > opts.MaxUploadBytes)
+            {
+                return Results.Problem("File too large.", statusCode: 413);
+            }
+
+            var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+            if (!_audioExtensions.Contains(ext))
+            {
+                ext = ".wav";
+            }
+
+            var uploads = Path.Combine(Path.GetFullPath(opts.DataDirectory), "uploads");
+            Directory.CreateDirectory(uploads);
+            sourcePath = Path.Combine(uploads, id + ext);
+            await using (var target = File.Create(sourcePath))
+            {
+                await file.CopyToAsync(target, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            RegisterRequest? body;
+            try
+            {
+                body = await request.ReadFromJsonAsync<RegisterRequest>(ct).ConfigureAwait(false);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return Results.Problem("Invalid JSON body.", statusCode: 400);
+            }
+            catch (InvalidOperationException)
+            {
+                return Results.Problem("Expected multipart/form-data or application/json.", statusCode: 415);
+            }
+
+            if (string.IsNullOrWhiteSpace(body?.Path))
+            {
+                return Results.Problem("JSON body must contain 'path'.", statusCode: 400);
+            }
+
+            sourcePath = Path.GetFullPath(body.Path);
+            if (!IsUnderAllowedRoot(sourcePath, opts.AllowedPathRoots))
+            {
+                return Results.Problem("Path is outside the allowed roots.", statusCode: 403);
+            }
+
+            if (!File.Exists(sourcePath))
+            {
+                return Results.Problem("File not found.", statusCode: 404);
+            }
+        }
+
+        var job = await jobs.CreateAsync(id, sourcePath, ct).ConfigureAwait(false);
+        queue.Enqueue(id);
+        return Results.Accepted($"/audio/{id}/status", JobResponse.From(job));
+    }
+
+    internal static bool IsUnderAllowedRoot(string fullPath, IEnumerable<string> roots)
+    {
+        foreach (var root in roots)
+        {
+            var normalized = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (fullPath.StartsWith(normalized, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<IResult> StatusAsync(string id, JobStore jobs, CancellationToken ct)
+    {
+        var job = await jobs.GetAsync(id, ct).ConfigureAwait(false);
+        return job is null ? Results.NotFound() : Results.Ok(JobResponse.From(job));
+    }
+
+    private static async Task<IResult> DatAsync(string id, int? zoom, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
+    {
+        var (index, job, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var level = index!.SelectLevel(zoom);
+        var etag = new EntityTagHeaderValue($"\"{id}-{level.SamplesPerPixel}-{level.Bits}-{job!.UpdatedAt.UtcTicks.ToString(CultureInfo.InvariantCulture)}\"");
+        SetCacheHeaders(context);
+        return Results.File(PeakFile.ToBytes(level), "application/octet-stream", $"{id}.dat", lastModified: job.UpdatedAt, entityTag: etag, enableRangeProcessing: true);
+    }
+
+    private static async Task<IResult> PeaksAsync(string id, double? start, double? end, int? zoom, string? format, int? bits, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
+    {
+        if (start is < 0 || end is < 0 || (start is not null && end is not null && end < start))
+        {
+            return Results.Problem("Invalid time range.", statusCode: 400);
+        }
+
+        if (zoom is < 1)
+        {
+            return Results.Problem("zoom must be a positive samples-per-pixel value.", statusCode: 400);
+        }
+
+        if (bits is not (null or 8 or 16))
+        {
+            return Results.Problem("bits must be 8 or 16.", statusCode: 400);
+        }
+
+        var (index, job, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
+        if (error is not null)
+        {
+            return error;
+        }
+
+        var tile = index!.GetTile(start, end, zoom);
+        var peaks = bits is { } b ? tile.Peaks.ToBits(b) : tile.Peaks;
+        var binary = string.Equals(format, "binary", StringComparison.OrdinalIgnoreCase)
+            || (format is null && context.Request.GetTypedHeaders().Accept.Any(a => a.MediaType == "application/octet-stream"));
+        var etagText = string.Create(CultureInfo.InvariantCulture, $"\"{id}-{peaks.SamplesPerPixel}-{peaks.Bits}-{tile.StartPixel}-{peaks.Length}-{(binary ? "b" : "j")}-{job!.UpdatedAt.UtcTicks}\"");
+        SetCacheHeaders(context);
+        context.Response.Headers.ETag = etagText;
+        context.Response.Headers.Vary = "Accept";
+        if (context.Request.Headers.IfNoneMatch.Any(v => v == etagText || v == "*"))
+        {
+            return Results.StatusCode(StatusCodes.Status304NotModified);
+        }
+
+        if (binary)
+        {
+            context.Response.Headers["X-Peaks-Start"] = tile.StartPixel.ToString(CultureInfo.InvariantCulture);
+            return Results.Bytes(PeakFile.ToBytes(peaks), "application/octet-stream");
+        }
+
+        return Results.Ok(new PeaksJson(2, peaks.Channels, peaks.SampleRate, peaks.SamplesPerPixel, peaks.Bits, peaks.Length, tile.StartPixel, peaks.Data));
+    }
+
+    private static void SetCacheHeaders(HttpContext context) =>
+        context.Response.Headers.CacheControl = "public, max-age=3600";
+
+    private static async Task<(TileIndex? Index, AudioJob? Job, IResult? Error)> ResolveAsync(string id, JobStore jobs, PeakCache cache, CancellationToken ct)
+    {
+        var job = await jobs.GetAsync(id, ct).ConfigureAwait(false);
+        if (job is null)
+        {
+            return (null, null, Results.NotFound());
+        }
+
+        if (job.Status != JobStatus.Completed)
+        {
+            return (null, job, Results.Conflict(JobResponse.From(job)));
+        }
+
+        var index = await cache.GetAsync(id, ct).ConfigureAwait(false);
+        return index is null
+            ? (null, job, Results.Problem("Peaks are missing from storage.", statusCode: 500))
+            : (index, job, null);
+    }
+}
