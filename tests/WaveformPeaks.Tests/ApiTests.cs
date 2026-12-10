@@ -16,12 +16,14 @@ public sealed class WaveformApiFactory : WebApplicationFactory<Program>
 
     public string? ApiKey { get; init; }
 
+    public string ConnectionString { get; init; } = "Data Source=:memory:";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         Directory.CreateDirectory(DataDirectory);
         builder.UseSetting("Waveform:DataDirectory", DataDirectory);
         builder.UseSetting("Waveform:Store", "Memory");
-        builder.UseSetting("Waveform:ConnectionString", "Data Source=:memory:");
+        builder.UseSetting("Waveform:ConnectionString", ConnectionString);
         builder.UseSetting("Waveform:AllowedPathRoots:0", DataDirectory);
         builder.UseSetting("Waveform:Generation:BaseSamplesPerPixel", "64");
         builder.UseSetting("Waveform:Generation:Levels", "4");
@@ -329,6 +331,54 @@ public sealed class ApiTests : IClassFixture<WaveformApiFactory>
         Assert.Equal("failed", job.Status);
         Assert.False(string.IsNullOrEmpty(job.Error));
         Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync($"/audio/{id}/peaks")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Upload_ZeroChannelWav_JobFails()
+    {
+        var client = _factory.CreateClient();
+        var wav = TestAudio.WavRaw(formatTag: 1, bits: 16, channels: 0, sampleRate: 8000, data: new byte[400]);
+        var id = await UploadAsync(client, wav);
+        var job = await WaitAsync(client, id);
+        Assert.Equal("failed", job.Status);
+        Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync($"/audio/{id}/peaks")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Startup_RunningJobAtMaxAttempts_IsFailedNotReprocessed()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "wps-attempts-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var connectionString = "Data Source=" + Path.Combine(dir, "jobs.db");
+            using var factory = new WaveformApiFactory { ConnectionString = connectionString };
+            Directory.CreateDirectory(factory.DataDirectory);
+
+            // A valid WAV under the allowed root: if the job were reprocessed it would complete.
+            var source = Path.Combine(factory.DataDirectory, "attempts.wav");
+            await File.WriteAllBytesAsync(source, SampleWav());
+            var id = Guid.NewGuid().ToString("N");
+
+            // Simulate three starts that never finished (e.g. the process died during generation).
+            using (var seed = new JobStore(connectionString))
+            {
+                await seed.CreateAsync(id, source);
+                for (var i = 0; i < 3; i++)
+                {
+                    await seed.MarkRunningAsync(id);
+                }
+            }
+
+            var client = factory.CreateClient();
+            var job = await WaitAsync(client, id);
+            Assert.Equal("failed", job.Status);
+            Assert.Equal(HttpStatusCode.Conflict, (await client.GetAsync($"/audio/{id}/peaks")).StatusCode);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
     }
 
     [Fact]

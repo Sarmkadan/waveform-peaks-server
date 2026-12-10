@@ -15,6 +15,12 @@ public sealed class WaveformServerOptions
     /// <summary>Gets or sets the maximum number of jobs generated at the same time.</summary>
     public int MaxConcurrency { get; set; } = 2;
 
+    /// <summary>
+    /// Gets or sets how many times a job may be started (including restarts after a crash) before it is marked failed.
+    /// Default 3. Values below 1 are treated as 1.
+    /// </summary>
+    public int MaxAttempts { get; set; } = 3;
+
     /// <summary>Gets or sets the maximum upload size in bytes. Default 2 GiB.</summary>
     public long MaxUploadBytes { get; set; } = 2L * 1024 * 1024 * 1024;
 

@@ -16,6 +16,10 @@ public sealed partial class GenerationWorker : BackgroundService
     private readonly string[] _sourceRoots;
     private readonly ILogger<GenerationWorker> _logger;
 
+    // Jobs run on their own token so that a graceful stop lets them finish; StopAsync cancels it only
+    // when the host's shutdown timeout elapses.
+    private readonly CancellationTokenSource _abortJobs = new();
+
     /// <summary>Creates the worker.</summary>
     public GenerationWorker(
         GenerationChannel queue,
@@ -56,7 +60,7 @@ public sealed partial class GenerationWorker : BackgroundService
                     {
                         try
                         {
-                            await ProcessAsync(id, stoppingToken).ConfigureAwait(false);
+                            await ProcessAsync(id, _abortJobs.Token).ConfigureAwait(false);
                         }
                         finally
                         {
@@ -74,12 +78,37 @@ public sealed partial class GenerationWorker : BackgroundService
         await Task.WhenAll(running).ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        // base.StopAsync returns once ExecuteAsync (which waits for in-flight jobs) completes or the token fires.
+        // If the token fires first, cancel the jobs so they stop at their next checkpoint.
+        using var registration = cancellationToken.Register(() => _abortJobs.Cancel());
+        await base.StopAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public override void Dispose()
+    {
+        _abortJobs.Dispose();
+        base.Dispose();
+    }
+
     /// <summary>Generates peaks for one job and records the outcome.</summary>
     internal async Task ProcessAsync(string id, CancellationToken cancellationToken)
     {
         var job = await _jobs.GetAsync(id, cancellationToken).ConfigureAwait(false);
         if (job is null || job.Status is JobStatus.Completed or JobStatus.Failed)
         {
+            return;
+        }
+
+        // A job that keeps being started without finishing is most likely crashing the process; stop retrying it.
+        var maxAttempts = Math.Max(1, _options.MaxAttempts);
+        if (job.Attempts >= maxAttempts)
+        {
+            LogAttemptsExhausted(id, job.Attempts);
+            await _jobs.MarkFailedAsync(id, $"Gave up after {job.Attempts} attempts.", CancellationToken.None).ConfigureAwait(false);
             return;
         }
 
@@ -106,7 +135,7 @@ public sealed partial class GenerationWorker : BackgroundService
         {
             // Left in Running state; re-queued on next start.
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        catch (Exception ex)
         {
             LogFailed(ex, id);
             await _jobs.MarkFailedAsync(id, ex.Message, CancellationToken.None).ConfigureAwait(false);
@@ -121,4 +150,7 @@ public sealed partial class GenerationWorker : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Rejected source for {Id}: outside the allowed roots or not a regular file")]
     private partial void LogRejected(string id);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Giving up on {Id} after {Attempts} attempts")]
+    private partial void LogAttemptsExhausted(string id, int attempts);
 }

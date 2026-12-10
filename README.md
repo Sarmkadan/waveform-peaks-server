@@ -99,6 +99,7 @@ Section `Waveform` in `appsettings.json` (or environment variables such as `Wave
 | `Store` | `FileSystem` | `FileSystem` or `Memory` |
 | `ConnectionString` | `Data Source={DataDirectory}/jobs.db` | SQLite connection string |
 | `MaxConcurrency` | `2` | Jobs generated in parallel |
+| `MaxAttempts` | `3` | Starts allowed per job (including restarts after a crash) before it is marked failed |
 | `AllowedPathRoots` | `[]` | Directories allowed for path registration (empty disables it) |
 | `ApiKey` | null | Required `X-Api-Key` value for `/audio` routes |
 | `Generation:BaseSamplesPerPixel` | `256` | Finest level |

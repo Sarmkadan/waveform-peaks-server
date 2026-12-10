@@ -29,7 +29,8 @@ public sealed record AudioJob(
     DateTimeOffset UpdatedAt,
     int? SampleRate,
     int? Channels,
-    double? DurationSeconds);
+    double? DurationSeconds,
+    int Attempts = 0);
 
 /// <summary>
 /// SQLite-backed job table. A single connection is held for the lifetime of the store and guarded by a lock,
@@ -58,11 +59,13 @@ public sealed class JobStore : IAsyncDisposable, IDisposable
                 updated_at TEXT NOT NULL,
                 sample_rate INTEGER NULL,
                 channels INTEGER NULL,
-                duration REAL NULL
+                duration REAL NULL,
+                attempts INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS ix_jobs_status ON jobs(status);
             """;
         cmd.ExecuteNonQuery();
+        AddAttemptsColumnIfMissing();
     }
 
     /// <summary>Creates a queued job.</summary>
@@ -76,7 +79,7 @@ public sealed class JobStore : IAsyncDisposable, IDisposable
             ("$path", sourcePath),
             ("$status", (int)JobStatus.Queued),
             ("$now", Format(now))).ConfigureAwait(false);
-        return new AudioJob(id, sourcePath, JobStatus.Queued, null, now, now, null, null, null);
+        return new AudioJob(id, sourcePath, JobStatus.Queued, null, now, now, null, null, null, 0);
     }
 
     /// <summary>Gets a job by id, or null.</summary>
@@ -94,9 +97,14 @@ public sealed class JobStore : IAsyncDisposable, IDisposable
             ("$q", (int)JobStatus.Queued),
             ("$r", (int)JobStatus.Running));
 
-    /// <summary>Marks a job as running.</summary>
+    /// <summary>Marks a job as running and counts this start in <see cref="AudioJob.Attempts"/>.</summary>
     public Task MarkRunningAsync(string id, CancellationToken cancellationToken = default) =>
-        SetStatusAsync(id, JobStatus.Running, null, cancellationToken);
+        ExecuteAsync(
+            "UPDATE jobs SET status = $s, error = NULL, attempts = attempts + 1, updated_at = $now WHERE id = $id",
+            cancellationToken,
+            ("$s", (int)JobStatus.Running),
+            ("$now", Format(DateTimeOffset.UtcNow)),
+            ("$id", id));
 
     /// <summary>Marks a job as failed with an error message.</summary>
     public Task MarkFailedAsync(string id, string error, CancellationToken cancellationToken = default) =>
@@ -139,6 +147,21 @@ public sealed class JobStore : IAsyncDisposable, IDisposable
 
     private static string Format(DateTimeOffset value) => value.ToString("O", CultureInfo.InvariantCulture);
 
+    // Databases created before the attempts column existed keep their schema, so add it in place.
+    private void AddAttemptsColumnIfMissing()
+    {
+        using var check = _connection.CreateCommand();
+        check.CommandText = "SELECT COUNT(*) FROM pragma_table_info('jobs') WHERE name = 'attempts'";
+        if (Convert.ToInt64(check.ExecuteScalar(), CultureInfo.InvariantCulture) > 0)
+        {
+            return;
+        }
+
+        using var alter = _connection.CreateCommand();
+        alter.CommandText = "ALTER TABLE jobs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0";
+        alter.ExecuteNonQuery();
+    }
+
     private async Task ExecuteAsync(string sql, CancellationToken cancellationToken, params (string Name, object? Value)[] parameters)
     {
         await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -172,7 +195,8 @@ public sealed class JobStore : IAsyncDisposable, IDisposable
                     DateTimeOffset.Parse(reader.GetString(reader.GetOrdinal("updated_at")), CultureInfo.InvariantCulture),
                     GetNullable<int?>(reader, "sample_rate", r => r.GetInt32(r.GetOrdinal("sample_rate"))),
                     GetNullable<int?>(reader, "channels", r => r.GetInt32(r.GetOrdinal("channels"))),
-                    GetNullable<double?>(reader, "duration", r => r.GetDouble(r.GetOrdinal("duration")))));
+                    GetNullable<double?>(reader, "duration", r => r.GetDouble(r.GetOrdinal("duration"))),
+                    reader.GetInt32(reader.GetOrdinal("attempts"))));
             }
 
             return result;
