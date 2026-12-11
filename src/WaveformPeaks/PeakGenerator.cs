@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace WaveformPeaks;
@@ -111,7 +112,17 @@ public static class PeakGenerator
             psi.ArgumentList.Add(arg);
         }
 
-        using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
+        Process? started;
+        try
+        {
+            started = Process.Start(psi);
+        }
+        catch (Win32Exception ex)
+        {
+            throw new InvalidOperationException("Failed to start ffmpeg: " + ex.Message, ex);
+        }
+
+        using var process = started ?? throw new InvalidOperationException("Failed to start ffmpeg.");
         var timeout = options.FfmpegTimeout ?? Timeout.InfiniteTimeSpan;
         using var timeoutCts = new CancellationTokenSource(timeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
@@ -131,6 +142,8 @@ public static class PeakGenerator
             catch (InvalidDataException ex)
             {
                 decodeError = ex;
+                // The output is unusable. Stop ffmpeg now: otherwise it can block forever writing to a stdout pipe nobody reads.
+                KillProcessTree(process);
             }
 
             await process.WaitForExitAsync(token).ConfigureAwait(false);

@@ -63,7 +63,8 @@ public class WavSniffingTests : IDisposable
         var options = NoFfmpeg();
         options.FfmpegPath = "/nonexistent/ffmpeg-binary";
 
-        await Assert.ThrowsAsync<System.ComponentModel.Win32Exception>(() => PeakGenerator.FromFileAsync(path, options));
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => PeakGenerator.FromFileAsync(path, options));
+        Assert.IsType<System.ComponentModel.Win32Exception>(ex.InnerException);
     }
 
     [Fact]
