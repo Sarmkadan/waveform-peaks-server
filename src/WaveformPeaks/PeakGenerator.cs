@@ -26,12 +26,21 @@ public sealed class PeakGenerationOptions
 public static class PeakGenerator
 {
     /// <summary>Generates peaks from a stream containing WAV data.</summary>
-    public static PeakPyramid FromWav(Stream wav, PeakGenerationOptions options)
+    public static PeakPyramid FromWav(Stream wav, PeakGenerationOptions options) =>
+        FromWav(wav, options, CancellationToken.None);
+
+    /// <summary>
+    /// Generates peaks from a stream containing WAV data. Cancellation is checked before each decoded chunk,
+    /// so decoding stops within one chunk of the token firing.
+    /// </summary>
+    /// <exception cref="OperationCanceledException">The token was cancelled before decoding finished.</exception>
+    public static PeakPyramid FromWav(Stream wav, PeakGenerationOptions options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
         PeakBuilder? builder = null;
         WavReader.Read(wav, (format, samples) =>
         {
+            cancellationToken.ThrowIfCancellationRequested();
             builder ??= new PeakBuilder(format.SampleRate, format.Channels, options.BaseSamplesPerPixel);
             builder.AddSamples(samples);
         });
@@ -52,7 +61,7 @@ public static class PeakGenerator
         if (IsWav(path))
         {
             await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
-            return await Task.Run(() => FromWav(file, options), cancellationToken).ConfigureAwait(false);
+            return await Task.Run(() => FromWav(file, options, cancellationToken), cancellationToken).ConfigureAwait(false);
         }
 
         if (string.IsNullOrWhiteSpace(options.FfmpegPath))
