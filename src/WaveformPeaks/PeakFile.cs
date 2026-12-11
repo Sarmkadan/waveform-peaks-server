@@ -96,20 +96,32 @@ public static class PeakFile
             headerSize = HeaderSizeV2;
         }
 
-        if (sampleRate < 1 || samplesPerPixel < 1 || channels is < 1 or > 24)
+        if (sampleRate < 1)
         {
-            throw new InvalidDataException("Invalid header values.");
+            throw new InvalidDataException($"Invalid header: sampleRate={sampleRate}");
+        }
+
+        if (samplesPerPixel < 1)
+        {
+            throw new InvalidDataException($"Invalid header: samplesPerPixel={samplesPerPixel}");
+        }
+
+        if (channels < 1)
+        {
+            throw new InvalidDataException($"Invalid header: channels={channels}");
         }
 
         var is8Bit = (flags & Flag8Bit) != 0;
         var valueSize = is8Bit ? 1 : 2;
-        var valueCount = (long)length * channels * 2;
         var body = bytes[headerSize..];
-        if (body.Length < valueCount * valueSize)
+        // Compare before doubling: length * channels fits in a long, length * channels * 2 may not.
+        var pixelChannels = (long)length * channels;
+        if (pixelChannels > body.Length / (2 * valueSize))
         {
             throw new InvalidDataException("File is truncated: fewer data bytes than the header declares.");
         }
 
+        var valueCount = pixelChannels * 2;
         var data = new short[valueCount];
         for (var i = 0; i < data.Length; i++)
         {
