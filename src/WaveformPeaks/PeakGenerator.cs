@@ -65,15 +65,16 @@ public static class PeakGenerator
 
     private static bool IsWav(string path)
     {
-        var ext = Path.GetExtension(path);
-        if (ext.Equals(".wav", StringComparison.OrdinalIgnoreCase) || ext.Equals(".wave", StringComparison.OrdinalIgnoreCase))
+        Span<byte> magic = stackalloc byte[12];
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (fs.ReadAtLeast(magic, magic.Length, throwOnEndOfStream: false) < magic.Length)
         {
-            return true;
+            return false;
         }
 
-        Span<byte> magic = stackalloc byte[12];
-        using var fs = File.OpenRead(path);
-        return fs.Read(magic) == 12 && magic[..4].SequenceEqual("RIFF"u8) && magic[8..].SequenceEqual("WAVE"u8);
+        var riff = magic[..4];
+        return (riff.SequenceEqual("RIFF"u8) || riff.SequenceEqual("RF64"u8) || riff.SequenceEqual("BW64"u8))
+            && magic[8..].SequenceEqual("WAVE"u8);
     }
 
     private static async Task<PeakPyramid> FromFfmpegAsync(string ffmpeg, string path, PeakGenerationOptions options, CancellationToken cancellationToken)
