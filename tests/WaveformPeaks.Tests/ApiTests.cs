@@ -352,6 +352,22 @@ public sealed class ApiTests : IClassFixture<WaveformApiFactory>
     }
 
     [Fact]
+    public async Task Status_FailedWithAbsolutePathInError_DoesNotExposeDirectory()
+    {
+        var client = _factory.CreateClient();
+        var id = Guid.NewGuid().ToString("N");
+        var source = Path.Combine(_factory.DataDirectory, "missing.wav");
+        var jobs = _factory.Services.GetRequiredService<JobStore>();
+        await jobs.CreateAsync(id, source);
+        await jobs.MarkFailedAsync(id, $"Could not find file '{source}'.");
+
+        var body = await client.GetStringAsync($"/audio/{id}/status");
+
+        Assert.Contains("<source>", body);
+        Assert.DoesNotContain(Path.GetFileName(_factory.DataDirectory), body);
+    }
+
+    [Fact]
     public async Task Startup_RunningJobAtMaxAttempts_IsFailedNotReprocessed()
     {
         var dir = Path.Combine(Path.GetTempPath(), "wps-attempts-" + Guid.NewGuid().ToString("N"));

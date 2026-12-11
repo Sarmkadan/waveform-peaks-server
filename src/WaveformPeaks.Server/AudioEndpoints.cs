@@ -18,6 +18,14 @@ public sealed record JobResponse(string Id, string Status, string? Error, int? S
         ArgumentNullException.ThrowIfNull(job);
         return new(job.Id, job.Status.ToString().ToLowerInvariant(), job.Error, job.SampleRate, job.Channels, job.DurationSeconds, job.CreatedAt, job.UpdatedAt);
     }
+
+    /// <summary>Maps a job for a client, with the source and data-directory paths in <see cref="Error"/> replaced by placeholders.</summary>
+    public static JobResponse From(AudioJob job, string dataDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        var error = ErrorRedactor.Redact(job.Error, job.SourcePath, dataDirectory);
+        return new(job.Id, job.Status.ToString().ToLowerInvariant(), error, job.SampleRate, job.Channels, job.DurationSeconds, job.CreatedAt, job.UpdatedAt);
+    }
 }
 
 /// <summary>JSON tile in the audiowaveform JSON layout, plus the pixel offset of the slice.</summary>
@@ -177,15 +185,15 @@ public static class AudioEndpoints
         return IsUnderAllowedRoot(resolved, roots) && SourcePaths.IsRegularFile(resolved) ? resolved : null;
     }
 
-    private static async Task<IResult> StatusAsync(string id, JobStore jobs, CancellationToken ct)
+    private static async Task<IResult> StatusAsync(string id, JobStore jobs, IOptions<WaveformServerOptions> options, CancellationToken ct)
     {
         var job = await jobs.GetAsync(id, ct).ConfigureAwait(false);
-        return job is null ? Results.NotFound() : Results.Ok(JobResponse.From(job));
+        return job is null ? Results.NotFound() : Results.Ok(JobResponse.From(job, options.Value.DataDirectory));
     }
 
-    private static async Task<IResult> DatAsync(string id, int? zoom, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
+    private static async Task<IResult> DatAsync(string id, int? zoom, HttpContext context, JobStore jobs, PeakCache cache, IOptions<WaveformServerOptions> options, CancellationToken ct)
     {
-        var (peaks, job, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
+        var (peaks, job, error) = await ResolveAsync(id, jobs, cache, options, ct).ConfigureAwait(false);
         if (error is not null)
         {
             return error;
@@ -197,7 +205,7 @@ public static class AudioEndpoints
         return Results.File(PeakFile.ToBytes(level), "application/octet-stream", $"{id}.dat", lastModified: job!.UpdatedAt, entityTag: etag, enableRangeProcessing: true);
     }
 
-    private static async Task<IResult> PeaksAsync(string id, double? start, double? end, int? zoom, string? format, int? bits, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
+    private static async Task<IResult> PeaksAsync(string id, double? start, double? end, int? zoom, string? format, int? bits, HttpContext context, JobStore jobs, PeakCache cache, IOptions<WaveformServerOptions> options, CancellationToken ct)
     {
         if (start is < 0 || end is < 0 || (start is not null && !double.IsFinite(start.Value)) || (end is not null && double.IsNaN(end.Value)) || (start is not null && end is not null && end < start))
         {
@@ -214,7 +222,7 @@ public static class AudioEndpoints
             return Results.Problem("bits must be 8 or 16.", statusCode: 400);
         }
 
-        var (cached, _, error) = await ResolveAsync(id, jobs, cache, ct).ConfigureAwait(false);
+        var (cached, _, error) = await ResolveAsync(id, jobs, cache, options, ct).ConfigureAwait(false);
         if (error is not null)
         {
             return error;
@@ -271,7 +279,7 @@ public static class AudioEndpoints
         return tags.Any(t => t.Tag.Value == "*" || string.Equals(t.Tag.Value, etag, StringComparison.Ordinal));
     }
 
-    private static async Task<(CachedPeaks? Peaks, AudioJob? Job, IResult? Error)> ResolveAsync(string id, JobStore jobs, PeakCache cache, CancellationToken ct)
+    private static async Task<(CachedPeaks? Peaks, AudioJob? Job, IResult? Error)> ResolveAsync(string id, JobStore jobs, PeakCache cache, IOptions<WaveformServerOptions> options, CancellationToken ct)
     {
         var job = await jobs.GetAsync(id, ct).ConfigureAwait(false);
         if (job is null)
@@ -281,7 +289,7 @@ public static class AudioEndpoints
 
         if (job.Status != JobStatus.Completed)
         {
-            return (null, job, Results.Conflict(JobResponse.From(job)));
+            return (null, job, Results.Conflict(JobResponse.From(job, options.Value.DataDirectory)));
         }
 
         var cached = await cache.GetAsync(id, ct).ConfigureAwait(false);
