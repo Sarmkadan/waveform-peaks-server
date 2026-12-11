@@ -12,6 +12,7 @@ public sealed record AudioFormat(int SampleRate, int Channels, int BitsPerSample
 public static class WavReader
 {
     private const int ChunkBytes = 64 * 1024;
+    private const int MaxFmtChunkBytes = 4096;
 
     /// <summary>
     /// Reads the stream and invokes <paramref name="onSamples"/> with chunks of interleaved 16-bit samples.
@@ -44,6 +45,11 @@ public static class WavReader
                 if (size < 16)
                 {
                     throw new InvalidDataException("fmt chunk too small.");
+                }
+
+                if (size > MaxFmtChunkBytes)
+                {
+                    throw new InvalidDataException("fmt chunk too large.");
                 }
 
                 var fmt = new byte[size];
@@ -177,6 +183,11 @@ public static class WavReader
     {
         if (stream.CanSeek)
         {
+            if (stream.Position + count > stream.Length)
+            {
+                throw new InvalidDataException("Unexpected end of WAVE stream.");
+            }
+
             stream.Seek(count, SeekOrigin.Current);
             return;
         }
@@ -187,7 +198,7 @@ public static class WavReader
             var read = stream.Read(scratch, 0, (int)Math.Min(count, scratch.Length));
             if (read == 0)
             {
-                throw new EndOfStreamException();
+                throw new InvalidDataException("Unexpected end of WAVE stream.");
             }
 
             count -= read;
