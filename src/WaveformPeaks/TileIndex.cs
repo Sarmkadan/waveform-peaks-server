@@ -43,14 +43,30 @@ public sealed class TileIndex
     }
 
     /// <summary>
-    /// Maps a time range in seconds to a clamped pixel range on a level. Missing bounds mean start/end of audio.
+    /// Maps a time range in seconds to a clamped pixel range on a level. Missing bounds mean start/end of audio;
+    /// a <c>+Infinity</c> end also means end of audio. Finite values outside the audio are clamped.
     /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="startSeconds"/> is NaN or infinite, or <paramref name="endSeconds"/> is NaN or <c>-Infinity</c>.
+    /// </exception>
     public static (int Start, int Count) PixelRange(PeakData level, double? startSeconds, double? endSeconds)
     {
         ArgumentNullException.ThrowIfNull(level);
+        if (startSeconds is { } s0 && !double.IsFinite(s0))
+        {
+            throw new ArgumentOutOfRangeException(nameof(startSeconds), startSeconds, "Start must be a finite number of seconds.");
+        }
+
+        if (endSeconds is { } e0 && (double.IsNaN(e0) || double.IsNegativeInfinity(e0)))
+        {
+            throw new ArgumentOutOfRangeException(nameof(endSeconds), endSeconds, "End must be a number of seconds or +Infinity.");
+        }
+
         var pixelsPerSecond = (double)level.SampleRate / level.SamplesPerPixel;
-        var start = startSeconds is { } s ? (long)Math.Floor(Math.Max(0, s) * pixelsPerSecond) : 0;
-        var end = endSeconds is { } e ? (long)Math.Ceiling(Math.Max(0, e) * pixelsPerSecond) : level.Length;
+        var start = startSeconds is { } s ? (long)Math.Clamp(Math.Floor(Math.Max(0, s) * pixelsPerSecond), 0, level.Length) : 0;
+        var end = endSeconds is { } e && !double.IsPositiveInfinity(e)
+            ? (long)Math.Clamp(Math.Ceiling(Math.Max(0, e) * pixelsPerSecond), 0, level.Length)
+            : level.Length;
         start = Math.Clamp(start, 0, level.Length);
         end = Math.Clamp(end, start, level.Length);
         return ((int)start, (int)(end - start));

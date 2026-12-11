@@ -199,7 +199,7 @@ public static class AudioEndpoints
 
     private static async Task<IResult> PeaksAsync(string id, double? start, double? end, int? zoom, string? format, int? bits, HttpContext context, JobStore jobs, PeakCache cache, CancellationToken ct)
     {
-        if (start is < 0 || end is < 0 || (start is not null && end is not null && end < start))
+        if (start is < 0 || end is < 0 || (start is not null && !double.IsFinite(start.Value)) || (end is not null && double.IsNaN(end.Value)) || (start is not null && end is not null && end < start))
         {
             return Results.Problem("Invalid time range.", statusCode: 400);
         }
