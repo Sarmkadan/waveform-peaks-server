@@ -18,6 +18,12 @@ public sealed class PeakGenerationOptions
     /// Gets or sets the ffmpeg executable used for non-WAV input. Null disables non-WAV input.
     /// </summary>
     public string? FfmpegPath { get; set; }
+
+    /// <summary>
+    /// Gets or sets the maximum time an ffmpeg decode may run before it is killed. Null means no limit.
+    /// Exceeding it fails the generation with an <see cref="InvalidOperationException"/>.
+    /// </summary>
+    public TimeSpan? FfmpegTimeout { get; set; }
 }
 
 /// <summary>
@@ -100,36 +106,68 @@ public static class PeakGenerator
         }
 
         using var process = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start ffmpeg.");
-        await using var registration = cancellationToken.Register(() =>
+        var timeout = options.FfmpegTimeout ?? Timeout.InfiniteTimeSpan;
+        using var timeoutCts = new CancellationTokenSource(timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        var token = linked.Token;
+        using var registration = token.Register(() => KillProcessTree(process));
+        // Not tied to the token: stderr must be drained after the process is killed, so it completes on its own.
+        var stderrTask = process.StandardError.ReadToEndAsync(CancellationToken.None);
+        PeakPyramid? pyramid = null;
+        Exception? decodeError = null;
+        var stderr = string.Empty;
+        try
         {
             try
             {
-                process.Kill(entireProcessTree: true);
+                pyramid = await Task.Run(() => FromWav(process.StandardOutput.BaseStream, options, token), token).ConfigureAwait(false);
             }
-            catch (InvalidOperationException)
+            catch (InvalidDataException ex)
             {
-                // Process already exited.
+                decodeError = ex;
             }
-        });
-        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        PeakPyramid? pyramid = null;
-        Exception? decodeError = null;
-        try
-        {
-            pyramid = await Task.Run(() => FromWav(process.StandardOutput.BaseStream, options), cancellationToken).ConfigureAwait(false);
+
+            await process.WaitForExitAsync(token).ConfigureAwait(false);
+            // WaitForExitAsync may return without observing the token once the process has already exited.
+            token.ThrowIfCancellationRequested();
         }
-        catch (InvalidDataException ex)
+        catch when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
-            decodeError = ex;
+            throw new InvalidOperationException($"ffmpeg timed out after {timeout.TotalSeconds:F0} s.");
+        }
+        finally
+        {
+            KillProcessTree(process);
+            stderr = await stderrTask.ConfigureAwait(false);
         }
 
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-        var stderr = await stderrTask.ConfigureAwait(false);
         if (process.ExitCode != 0 || pyramid is null)
         {
-            throw new InvalidOperationException($"ffmpeg failed (exit {process.ExitCode}): {stderr.Trim()}", decodeError);
+            throw new InvalidOperationException($"ffmpeg failed (exit {process.ExitCode}): {SanitizeStderr(stderr, path)}", decodeError);
         }
 
         return pyramid;
+    }
+
+    private static void KillProcessTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // Process already exited.
+        }
+    }
+
+    /// <summary>Replaces the input path with its file name and keeps only the last 2000 characters of ffmpeg output.</summary>
+    private static string SanitizeStderr(string stderr, string path)
+    {
+        var text = stderr.Replace(path, Path.GetFileName(path), StringComparison.Ordinal).Trim();
+        return text.Length > 2000 ? text[^2000..] : text;
     }
 }
