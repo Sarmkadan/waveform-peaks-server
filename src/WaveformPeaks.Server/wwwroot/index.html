@@ -11,9 +11,9 @@
 </head>
 <body>
   <h1>waveform-peaks-server</h1>
-  <p>Upload a WAV file. Peaks are generated in the background and rendered with peaks.js.</p>
-  <input type="file" id="file" accept="audio/*">
-  <span id="status"></span>
+  <p>Upload an audio file. WAV works out of the box; other formats need <code>ffmpeg</code> configured on the server. Peaks are generated in the background and rendered in the browser.</p>
+  <label>API key (only if the server requires one): <input type="text" id="apiKey" autocomplete="off"></label>
+  <p><input type="file" id="file" accept="audio/*"> <span id="status"></span></p>
   <div id="zoomview"></div>
   <div id="overview"></div>
   <audio id="audio" controls></audio>
@@ -21,51 +21,91 @@
     <button id="zoomin">Zoom in</button>
     <button id="zoomout">Zoom out</button>
   </div>
-  <script src="https://unpkg.com/peaks.js@3/dist/peaks.js"></script>
-  <script src="https://unpkg.com/konva@9/konva.min.js"></script>
-  <script src="https://unpkg.com/waveform-data@4/dist/waveform-data.min.js"></script>
+  <script src="https://unpkg.com/konva@9.3.22/konva.min.js" integrity="sha384-G8/+hM8690rXL8qUdTKaK/yvDDdvXHBl0BoqGPJG29LsF5DjJsefNwngcU+SEf0p" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/waveform-data@4.5.2/dist/waveform-data.min.js" integrity="sha384-7V4RIp2soppLYd+IAm+4p2rlf9S1N9T9FHUT6g3EdrcM10zTM5k/+zHt6QR53Fvp" crossorigin="anonymous"></script>
+  <script src="https://unpkg.com/peaks.js@3.4.2/dist/peaks.js" integrity="sha384-SbKMK2JnsgVgCu4Zxj4rlfvppeNKWSFnvPfBxFPCNkBV4q0NXSmyPNMweJfYAPqR" crossorigin="anonymous"></script>
   <script>
     const statusEl = document.getElementById('status');
+    const fileEl = document.getElementById('file');
+    const keyEl = document.getElementById('apiKey');
+    const POLL_MS = 500;
+    const GIVE_UP_MS = 10 * 60 * 1000;
     let peaksInstance = null;
 
-    async function waitForPeaks(id) {
-      for (;;) {
-        const res = await fetch(`/audio/${id}/status`);
-        const job = await res.json();
-        statusEl.textContent = job.status;
-        if (job.status === 'completed') return job;
-        if (job.status === 'failed') throw new Error(job.error);
-        await new Promise(r => setTimeout(r, 500));
+    class HttpError extends Error {
+      constructor(status, message) {
+        super(message);
+        this.status = status;
       }
     }
 
-    document.getElementById('file').addEventListener('change', async (e) => {
+    function currentKey() {
+      return keyEl.value.trim();
+    }
+
+    // Throws HttpError with the status and the problem `detail` (or status text) on non-2xx.
+    async function api(url, options = {}) {
+      const key = currentKey();
+      const headers = key ? { ...options.headers, 'X-Api-Key': key } : options.headers;
+      const res = await fetch(url, { ...options, headers });
+      if (!res.ok) {
+        let detail = '';
+        try { detail = (await res.json()).detail || ''; } catch { /* empty or non-JSON body */ }
+        throw new HttpError(res.status, `${res.status} ${detail || res.statusText || 'request failed'}`);
+      }
+      return res.json();
+    }
+
+    async function waitForPeaks(id) {
+      const deadline = Date.now() + GIVE_UP_MS;
+      for (;;) {
+        const job = await api(`/audio/${encodeURIComponent(id)}/status`);
+        statusEl.textContent = job.status;
+        if (job.status === 'completed') return job;
+        if (job.status === 'failed') throw new Error(job.error || 'generation failed');
+        if (Date.now() >= deadline) throw new Error('gave up after 10 minutes');
+        await new Promise(r => setTimeout(r, POLL_MS));
+      }
+    }
+
+    function initPeaks(id) {
+      const key = currentKey();
+      const query = key ? `?api_key=${encodeURIComponent(key)}` : '';
+      if (peaksInstance) { peaksInstance.destroy(); peaksInstance = null; }
+      return new Promise((resolve, reject) => {
+        peaks.init({
+          zoomview: { container: document.getElementById('zoomview') },
+          overview: { container: document.getElementById('overview') },
+          mediaElement: document.getElementById('audio'),
+          dataUri: { arraybuffer: `/audio/${encodeURIComponent(id)}/peaks.dat${query}` },
+          zoomLevels: [256, 512, 1024, 2048, 4096, 8192]
+        }, (err, instance) => {
+          if (err) return reject(err);
+          peaksInstance = instance;
+          resolve();
+        });
+      });
+    }
+
+    fileEl.addEventListener('change', async (e) => {
       const file = e.target.files[0];
       if (!file) return;
-      const audio = document.getElementById('audio');
-      audio.src = URL.createObjectURL(file);
+      document.getElementById('audio').src = URL.createObjectURL(file);
       const form = new FormData();
       form.append('file', file);
+      fileEl.disabled = true;
       statusEl.textContent = 'uploading';
-      const res = await fetch('/audio', { method: 'POST', body: form });
-      const job = await res.json();
       try {
+        const job = await api('/audio', { method: 'POST', body: form });
         await waitForPeaks(job.id);
+        statusEl.textContent = 'rendering';
+        await initPeaks(job.id);
+        statusEl.textContent = 'completed';
       } catch (err) {
         statusEl.textContent = 'failed: ' + err.message;
-        return;
+      } finally {
+        fileEl.disabled = false;
       }
-      if (peaksInstance) peaksInstance.destroy();
-      peaks.init({
-        zoomview: { container: document.getElementById('zoomview') },
-        overview: { container: document.getElementById('overview') },
-        mediaElement: audio,
-        dataUri: { arraybuffer: `/audio/${job.id}/peaks.dat` },
-        zoomLevels: [256, 512, 1024, 2048, 4096, 8192]
-      }, (err, instance) => {
-        if (err) { statusEl.textContent = err.message; return; }
-        peaksInstance = instance;
-      });
     });
 
     document.getElementById('zoomin').onclick = () => peaksInstance && peaksInstance.zoom.zoomIn();
