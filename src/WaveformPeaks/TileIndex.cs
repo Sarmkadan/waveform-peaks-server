@@ -19,8 +19,13 @@ public sealed class TileIndex
     /// <summary>Gets the indexed pyramid.</summary>
     public PeakPyramid Pyramid { get; }
 
-    /// <summary>Gets the duration of the audio in seconds, derived from the base level.</summary>
-    public double DurationSeconds => (double)Pyramid.Base.Length * Pyramid.Base.SamplesPerPixel / Pyramid.SampleRate;
+    /// <summary>
+    /// Gets the duration of the audio in seconds. Exact when the pyramid records its frame count; otherwise an upper bound,
+    /// because the base level's last pixel is partial and the estimate rounds up to a whole pixel.
+    /// </summary>
+    public double DurationSeconds => Pyramid.TotalFrames is { } frames
+        ? (double)frames / Pyramid.SampleRate
+        : (double)Pyramid.Base.Length * Pyramid.Base.SamplesPerPixel / Pyramid.SampleRate;
 
     /// <summary>
     /// Returns the coarsest level whose samples-per-pixel is less than or equal to <paramref name="zoom"/>.

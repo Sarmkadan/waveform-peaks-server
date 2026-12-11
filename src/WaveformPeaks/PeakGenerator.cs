@@ -56,7 +56,13 @@ public static class PeakGenerator
         }
 
         var pyramid = builder.BuildPyramid(options.Levels);
-        return options.Bits == 16 ? pyramid : new PeakPyramid(pyramid.Levels.Select(l => l.ToBits(options.Bits)));
+        if (options.Bits == 16)
+        {
+            return pyramid;
+        }
+
+        var levels = pyramid.Levels.Select(l => l.ToBits(options.Bits));
+        return pyramid.TotalFrames is { } frames ? new PeakPyramid(levels, frames) : new PeakPyramid(levels);
     }
 
     /// <summary>Generates peaks from a file on disk.</summary>

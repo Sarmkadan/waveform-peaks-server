@@ -95,7 +95,7 @@ public sealed class PeakBuilder
     /// <summary>
     /// Finalizes the stream and returns a pyramid of up to <paramref name="levelCount"/> levels.
     /// </summary>
-    public PeakPyramid BuildPyramid(int levelCount) => PeakPyramid.FromBase(Build(), levelCount);
+    public PeakPyramid BuildPyramid(int levelCount) => PeakPyramid.FromBase(Build(), levelCount, FramesProcessed);
 
     private void FlushPixel()
     {
