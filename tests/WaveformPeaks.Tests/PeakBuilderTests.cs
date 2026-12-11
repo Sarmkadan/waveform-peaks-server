@@ -43,6 +43,31 @@ public class PeakBuilderTests
     }
 
     [Fact]
+    public void Build_StereoTrailingPartialFrame_IsExcludedFromPeaks()
+    {
+        var b = new PeakBuilder(8000, 2, 4);
+        b.AddSamples([100, -100, 100, -100, 100, -100, 100, -100, 30000]);
+        var peaks = b.Build();
+
+        Assert.DoesNotContain((short)30000, peaks.Data);
+        Assert.Equal(4, b.FramesProcessed);
+        Assert.Equal(1, b.DroppedSamples);
+        Assert.Equal(100, peaks.Max(0, 0));
+        Assert.Equal(-100, peaks.Min(0, 1));
+    }
+
+    [Fact]
+    public void Build_MonoInput_HasNoDroppedSamples()
+    {
+        var b = new PeakBuilder(8000, 1, 4);
+        b.AddSamples([1, -5, 3, 2, 10]);
+        b.Build();
+
+        Assert.Equal(0, b.DroppedSamples);
+        Assert.Equal(5, b.FramesProcessed);
+    }
+
+    [Fact]
     public void AddSamples_AfterBuild_Throws()
     {
         var b = new PeakBuilder(8000, 1, 2);

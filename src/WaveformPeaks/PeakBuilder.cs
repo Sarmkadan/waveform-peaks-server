@@ -8,6 +8,7 @@ public sealed class PeakBuilder
 {
     private readonly short[] _min;
     private readonly short[] _max;
+    private readonly short[] _frame;
     private readonly List<short> _output = [];
     private int _channelCursor;
     private int _framesInPixel;
@@ -24,6 +25,7 @@ public sealed class PeakBuilder
         SamplesPerPixel = samplesPerPixel;
         _min = new short[channels];
         _max = new short[channels];
+        _frame = new short[channels];
         ResetPixel();
     }
 
@@ -40,6 +42,12 @@ public sealed class PeakBuilder
     public long FramesProcessed { get; private set; }
 
     /// <summary>
+    /// Gets the number of samples in a trailing incomplete frame. They are excluded from every peak and
+    /// from <see cref="FramesProcessed"/>. Zero when the input ended on a frame boundary.
+    /// </summary>
+    public int DroppedSamples => _channelCursor;
+
+    /// <summary>
     /// Adds interleaved samples. Chunks may split frames; the channel position carries over between calls.
     /// </summary>
     public void AddSamples(ReadOnlySpan<short> interleaved)
@@ -51,20 +59,11 @@ public sealed class PeakBuilder
 
         foreach (var sample in interleaved)
         {
-            var c = _channelCursor;
-            if (sample < _min[c])
-            {
-                _min[c] = sample;
-            }
-
-            if (sample > _max[c])
-            {
-                _max[c] = sample;
-            }
-
+            _frame[_channelCursor] = sample;
             if (++_channelCursor == Channels)
             {
                 _channelCursor = 0;
+                FoldFrame();
                 FramesProcessed++;
                 if (++_framesInPixel == SamplesPerPixel)
                 {
@@ -96,6 +95,23 @@ public sealed class PeakBuilder
     /// Finalizes the stream and returns a pyramid of up to <paramref name="levelCount"/> levels.
     /// </summary>
     public PeakPyramid BuildPyramid(int levelCount) => PeakPyramid.FromBase(Build(), levelCount, FramesProcessed);
+
+    private void FoldFrame()
+    {
+        for (var c = 0; c < Channels; c++)
+        {
+            var sample = _frame[c];
+            if (sample < _min[c])
+            {
+                _min[c] = sample;
+            }
+
+            if (sample > _max[c])
+            {
+                _max[c] = sample;
+            }
+        }
+    }
 
     private void FlushPixel()
     {
