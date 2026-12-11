@@ -1,3 +1,5 @@
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.Options;
 using WaveformPeaks;
 using WaveformPeaks.Server;
@@ -6,6 +8,8 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOptions<WaveformServerOptions>().Bind(builder.Configuration.GetSection("Waveform")).ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<WaveformServerOptions>, WaveformServerOptionsValidator>();
+builder.Services.AddSingleton<IPostConfigureOptions<KestrelServerOptions>, UploadLimits>();
+builder.Services.AddSingleton<IPostConfigureOptions<FormOptions>, UploadLimits>();
 builder.Services.AddMemoryCache(o => o.SizeLimit = 256L * 1024 * 1024);
 builder.Services.AddSingleton<IPeakStore>(sp =>
 {

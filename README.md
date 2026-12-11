@@ -100,6 +100,7 @@ Section `Waveform` in `appsettings.json` (or environment variables such as `Wave
 | `ConnectionString` | `Data Source={DataDirectory}/jobs.db` | SQLite connection string |
 | `MaxConcurrency` | `2` | Jobs generated in parallel |
 | `MaxAttempts` | `3` | Starts allowed per job (including restarts after a crash) before it is marked failed |
+| `MaxUploadBytes` | `2147483648` (2 GiB) | Largest accepted upload in bytes; larger files get `413`. Also sets the Kestrel request body limit and the multipart form limit to this value plus 1 MiB |
 | `AllowedPathRoots` | `[]` | Directories allowed for path registration (empty disables it) |
 | `ApiKey` | null | Required `X-Api-Key` value for `/audio` routes |
 | `CacheMaxAgeSeconds` | `3600` | `max-age` for peak responses. `public` without `ApiKey`, `private` with it; `0` sends `no-cache` |
