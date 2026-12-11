@@ -51,7 +51,7 @@ public sealed partial class GenerationWorker : BackgroundService
         var running = new List<Task>();
         try
         {
-            await foreach (var id in _queue.Reader.ReadAllAsync(stoppingToken).ConfigureAwait(false))
+            await foreach (var id in _queue.ReadAllAsync(stoppingToken).ConfigureAwait(false))
             {
                 await gate.WaitAsync(stoppingToken).ConfigureAwait(false);
                 running.RemoveAll(t => t.IsCompleted);
