@@ -26,6 +26,7 @@ builder.Services.AddSingleton(sp =>
 });
 builder.Services.AddSingleton<GenerationChannel>();
 builder.Services.AddSingleton<PeakCache>();
+builder.Services.AddSingleton<IPeakSource, FilePeakSource>();
 builder.Services.AddHostedService<GenerationWorker>();
 
 var app = builder.Build();

@@ -166,7 +166,7 @@ public class FfmpegPipeTests : IDisposable
         var store = new InMemoryPeakStore();
         using var memory = new MemoryCache(new MemoryCacheOptions());
         var cache = new PeakCache(memory, store);
-        using var worker = new GenerationWorker(queue, jobs, store, cache, Options.Create(server), NullLogger<GenerationWorker>.Instance);
+        using var worker = new GenerationWorker(queue, jobs, store, cache, new FilePeakSource(), Options.Create(server), NullLogger<GenerationWorker>.Instance);
 
         const string failedId = "failed-job";
         const string okId = "ok-job";

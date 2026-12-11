@@ -12,6 +12,7 @@ public sealed partial class GenerationWorker : BackgroundService
     private readonly JobStore _jobs;
     private readonly IPeakStore _store;
     private readonly PeakCache _cache;
+    private readonly IPeakSource _peaks;
     private readonly WaveformServerOptions _options;
     private readonly string[] _sourceRoots;
     private readonly ILogger<GenerationWorker> _logger;
@@ -26,6 +27,7 @@ public sealed partial class GenerationWorker : BackgroundService
         JobStore jobs,
         IPeakStore store,
         PeakCache cache,
+        IPeakSource peaks,
         IOptions<WaveformServerOptions> options,
         ILogger<GenerationWorker> logger)
     {
@@ -34,6 +36,7 @@ public sealed partial class GenerationWorker : BackgroundService
         _jobs = jobs;
         _store = store;
         _cache = cache;
+        _peaks = peaks;
         _options = options.Value;
         _sourceRoots = [.. _options.AllowedPathRoots, AudioEndpoints.UploadsDirectory(_options)];
         _logger = logger;
@@ -124,7 +127,7 @@ public sealed partial class GenerationWorker : BackgroundService
         try
         {
             await _jobs.MarkRunningAsync(id, cancellationToken).ConfigureAwait(false);
-            var pyramid = await PeakGenerator.FromFileAsync(source, _options.Generation, cancellationToken).ConfigureAwait(false);
+            var pyramid = await _peaks.GenerateAsync(source, _options.Generation, cancellationToken).ConfigureAwait(false);
             await _store.SaveAsync(id, pyramid, cancellationToken).ConfigureAwait(false);
             _cache.Invalidate(id);
             var duration = new TileIndex(pyramid).DurationSeconds;
