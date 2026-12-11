@@ -57,7 +57,8 @@ public sealed class PeakData
     public short Max(int pixel, int channel = 0) => Data[(((pixel * Channels) + channel) * 2) + 1];
 
     /// <summary>
-    /// Converts the level to another bit depth. 16 to 8 bits keeps the high byte; 8 to 16 bits shifts left.
+    /// Converts the level to another bit depth. 16 to 8 bits divides by 256 and truncates toward zero, as audiowaveform does
+    /// (so -16200 becomes -63, not -64); 8 to 16 bits shifts left.
     /// </summary>
     public PeakData ToBits(int bits)
     {
@@ -74,7 +75,7 @@ public sealed class PeakData
         var converted = new short[Data.Length];
         for (var i = 0; i < Data.Length; i++)
         {
-            converted[i] = bits == 8 ? (short)(Data[i] >> 8) : (short)(Data[i] << 8);
+            converted[i] = bits == 8 ? (short)(Data[i] / 256) : (short)(Data[i] << 8);
         }
 
         return new PeakData(SampleRate, SamplesPerPixel, Channels, bits, converted);
