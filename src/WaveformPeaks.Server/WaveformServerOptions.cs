@@ -33,6 +33,12 @@ public sealed class WaveformServerOptions
     /// <summary>Gets or sets the API key required in the <c>X-Api-Key</c> header. Null disables the check.</summary>
     public string? ApiKey { get; set; }
 
+    /// <summary>
+    /// Gets or sets the <c>max-age</c> in seconds for peak responses. Default 3600. Zero or a negative value sends
+    /// <c>no-cache</c> instead.
+    /// </summary>
+    public int CacheMaxAgeSeconds { get; set; } = 3600;
+
     /// <summary>Gets or sets peak generation settings.</summary>
     public PeakGenerationOptions Generation { get; set; } = new();
 }

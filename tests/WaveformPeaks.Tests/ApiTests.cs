@@ -16,6 +16,8 @@ public sealed class WaveformApiFactory : WebApplicationFactory<Program>
 
     public string? ApiKey { get; init; }
 
+    public int? CacheMaxAgeSeconds { get; init; }
+
     public string ConnectionString { get; init; } = "Data Source=:memory:";
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -30,6 +32,11 @@ public sealed class WaveformApiFactory : WebApplicationFactory<Program>
         if (ApiKey is not null)
         {
             builder.UseSetting("Waveform:ApiKey", ApiKey);
+        }
+
+        if (CacheMaxAgeSeconds is { } maxAge)
+        {
+            builder.UseSetting("Waveform:CacheMaxAgeSeconds", maxAge.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
     }
 

@@ -242,8 +242,19 @@ public static class AudioEndpoints
         return Results.Ok(new PeaksJson(2, peaks.Channels, peaks.SampleRate, peaks.SamplesPerPixel, peaks.Bits, peaks.Length, tile.StartPixel, peaks.Data));
     }
 
-    private static void SetCacheHeaders(HttpContext context) =>
-        context.Response.Headers.CacheControl = "public, max-age=3600";
+    private static void SetCacheHeaders(HttpContext context)
+    {
+        var opts = context.RequestServices.GetRequiredService<IOptions<WaveformServerOptions>>().Value;
+        if (opts.CacheMaxAgeSeconds <= 0)
+        {
+            context.Response.Headers.CacheControl = "no-cache";
+            return;
+        }
+
+        // With an API key set, responses are per-client, so shared caches must not store them.
+        var scope = string.IsNullOrEmpty(opts.ApiKey) ? "public" : "private";
+        context.Response.Headers.CacheControl = string.Create(CultureInfo.InvariantCulture, $"{scope}, max-age={opts.CacheMaxAgeSeconds}");
+    }
 
     /// <summary>
     /// Evaluates If-None-Match (RFC 9110 §13.1.2) with weak comparison, as required for GET: a list is matched

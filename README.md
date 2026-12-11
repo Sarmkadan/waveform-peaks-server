@@ -102,6 +102,7 @@ Section `Waveform` in `appsettings.json` (or environment variables such as `Wave
 | `MaxAttempts` | `3` | Starts allowed per job (including restarts after a crash) before it is marked failed |
 | `AllowedPathRoots` | `[]` | Directories allowed for path registration (empty disables it) |
 | `ApiKey` | null | Required `X-Api-Key` value for `/audio` routes |
+| `CacheMaxAgeSeconds` | `3600` | `max-age` for peak responses. `public` without `ApiKey`, `private` with it; `0` sends `no-cache` |
 | `Generation:BaseSamplesPerPixel` | `256` | Finest level |
 | `Generation:Levels` | `8` | Maximum pyramid levels |
 | `Generation:Bits` | `16` | Stored bit depth, 8 or 16 |
